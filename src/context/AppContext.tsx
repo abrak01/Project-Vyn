@@ -1,5 +1,47 @@
-import React, { createContext, useContext, useState, useCallback } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
 import { v4 as uuidv4 } from 'uuid';
+
+// ─── Session persistence ──────────────────────────────────────────────────────
+// Only the minimum fields needed to restore the current flow are persisted.
+// Full deposit/withdrawal/stake history is not stored — it is re-fetched from
+// the chain or Supabase on demand.
+
+const SESSION_KEY = "vinculo_app_state";
+const STALE_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+interface PersistedSession {
+  depositsCount: number;
+  isUnlocked: boolean;
+  creditWithdrawn: boolean;
+  savedAt: number; // Date.now()
+}
+
+function loadSession(): Partial<PersistedSession> {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return {};
+    const parsed: PersistedSession = JSON.parse(raw);
+    if (Date.now() - parsed.savedAt > STALE_MS) {
+      // Stale — discard and start fresh
+      localStorage.removeItem(SESSION_KEY);
+      return {};
+    }
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function saveSession(snapshot: Omit<PersistedSession, "savedAt">): void {
+  try {
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ ...snapshot, savedAt: Date.now() })
+    );
+  } catch {
+    // localStorage unavailable (private browsing quota) — fail silently
+  }
+}
 
 export interface Deposit {
   id: string;
@@ -66,19 +108,30 @@ export const useApp = () => {
 };
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const session = loadSession();
+
   const [state, setState] = useState<AppState>({
     balance: 0,
     deposits: [],
-    depositsCount: 0,
+    depositsCount: session.depositsCount ?? 0,
     requiredDeposits: 3,
-    isUnlocked: false,
+    isUnlocked: session.isUnlocked ?? false,
     creditAmount: 300,
-    creditWithdrawn: false,
+    creditWithdrawn: session.creditWithdrawn ?? false,
     withdrawals: [],
     stakes: [],
   });
   const [showSuccess, setShowSuccess] = useState(false);
   const [showUnlockCelebration, setShowUnlockCelebration] = useState(false);
+
+  // Persist the minimum session snapshot whenever the relevant fields change
+  useEffect(() => {
+    saveSession({
+      depositsCount: state.depositsCount,
+      isUnlocked: state.isUnlocked,
+      creditWithdrawn: state.creditWithdrawn,
+    });
+  }, [state.depositsCount, state.isUnlocked, state.creditWithdrawn]);
 
   const addDeposit = useCallback((amount: number) => {
     setState((prev) => {
